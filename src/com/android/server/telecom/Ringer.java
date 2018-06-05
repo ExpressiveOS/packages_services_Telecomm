@@ -26,7 +26,9 @@ import android.app.Notification;
 import android.app.NotificationManager;
 import android.app.Person;
 import android.content.Context;
+import android.content.pm.PackageManager;
 import android.content.res.Resources;
+import android.hardware.camera2.CameraManager;
 import android.media.AudioAttributes;
 import android.media.AudioManager;
 import android.media.Ringtone;
@@ -281,6 +283,9 @@ public class Ringer {
      */
     private CompletableFuture<Void> mBlockOnRingingFuture = null;
 
+    private Handler mTorchHandler;
+    private volatile boolean mIsFlashing;
+
     private InCallTonePlayer mCallWaitingPlayer;
     private RingtoneFactory mRingtoneFactory;
     private AudioManager mAudioManager;
@@ -487,14 +492,6 @@ public class Ringer {
 
             stopCallWaiting();
 
-            final boolean shouldFlash = mRingerAttributes.shouldRingForContact();
-            if (mAccessibilityManagerAdapter != null && shouldFlash) {
-                Log.addEvent(foregroundCall, LogUtils.Events.FLASH_NOTIFICATION_START);
-                getExecutor().execute(() ->
-                        mAccessibilityManagerAdapter.startFlashNotificationSequence(mContext,
-                                1 /* FLASH_REASON_CALL = 1 */));
-            }
-
             Context userContext = null;
             try {
                 userContext = mContext.createContextAsUser(UserHandle.CURRENT, 0 /* flags */);
@@ -516,6 +513,42 @@ public class Ringer {
             boolean useCustomVibrationEffect = false;
 
             mVolumeShaperConfig = null;
+
+            final int torchMode = Settings.System.getIntForUser(mContext.getContentResolver(),
+                Settings.System.FLASHLIGHT_ON_CALL, 0, UserHandle.USER_CURRENT);
+            boolean shouldFlash = false;
+            if (torchMode != 0) {
+                switch (torchMode) {
+                    case 1: // Flash when ringer is audible
+                        shouldFlash = mRingerAttributes.isRingerAudible();
+                        break;
+                    case 2: // Flash when ringer is not audible
+                        shouldFlash = !mRingerAttributes.isRingerAudible();
+                        break;
+                    case 3: // Flash when entirely silent (no vibration or sound)
+                        shouldFlash = !isVibratorEnabled && !mRingerAttributes.isRingerAudible();
+                        break;
+                    case 4: // Flash always
+                        shouldFlash = true;
+                        break;
+                }
+            }
+
+            boolean ignoreDND = Settings.System.getIntForUser(mContext.getContentResolver(),
+                    Settings.System.FLASHLIGHT_ON_CALL_IGNORE_DND, 0,
+                    UserHandle.USER_CURRENT) == 1;
+            if (!ignoreDND && shouldFlash) { // respect DND
+                int zenMode = Settings.Global.getInt(mContext.getContentResolver(),
+                        Settings.Global.ZEN_MODE, Settings.Global.ZEN_MODE_OFF);
+                shouldFlash = zenMode == Settings.Global.ZEN_MODE_OFF;
+            }
+
+            if (shouldFlash) {
+                synchronized (mLock) {
+                    mIsFlashing = true;
+                    getTorchHandler().post(new TorchToggler());
+                }
+            }
 
             String vibratorAttrs = String.format("hasVibrator=%b, userRequestsVibrate=%b, "
                             + "ringerMode=%d, isVibratorEnabled=%b",
@@ -809,6 +842,10 @@ public class Ringer {
                 }
                 mRingtonePlayer.stop();
             }
+            mIsFlashing = false;
+            if (mTorchHandler != null) {
+                mTorchHandler.removeCallbacksAndMessages(null);
+            }
             if (foregroundCall != null && mCrsAudioController != null) {
                 mCrsAudioController.resetCrsAudioVolume(foregroundCall, mRingerAttributes);
             }
@@ -1042,6 +1079,15 @@ public class Ringer {
         return um.isManagedProfile(user.getIdentifier()) && um.isQuietModeEnabled(user);
     }
 
+    private Handler getTorchHandler() {
+        if (mTorchHandler == null) {
+            HandlerThread handlerThread = new HandlerThread("TorchHandler");
+            handlerThread.start();
+            mTorchHandler = new Handler(handlerThread.getLooper());
+        }
+        return mTorchHandler;
+    }
+
     private Executor getLoggedExecutor(String functionName) {
         return new LoggedExecutor(getExecutor(), functionName, null);
     }
@@ -1149,6 +1195,53 @@ public class Ringer {
         } else {
             mDefaultVibrationEffect = mVibrationEffectProxy.createWaveform(PULSE_PATTERN,
                     PULSE_AMPLITUDE, REPEAT_VIBRATION_AT);
+        }
+    }
+
+    private class TorchToggler implements Runnable {
+        private CameraManager cameraManager;
+        private int duration;
+        private boolean hasFlash = true;
+
+        public TorchToggler() {
+            cameraManager = (CameraManager) mContext.getSystemService(Context.CAMERA_SERVICE);
+            hasFlash = mContext.getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_FLASH);
+            int rate = Math.max(1, Settings.System.getIntForUser(mContext.getContentResolver(),
+                    Settings.System.FLASHLIGHT_ON_CALL_RATE, 1, UserHandle.USER_CURRENT));
+            duration = 500 / rate;
+        }
+
+        @Override
+        public void run() {
+            if (!hasFlash || cameraManager == null) {
+                return;
+            }
+            String cameraId = null;
+            try {
+                String[] cameraIds = cameraManager.getCameraIdList();
+                if (cameraIds.length == 0) {
+                    return;
+                }
+                cameraId = cameraIds[0];
+                while (mIsFlashing) {
+                    cameraManager.setTorchMode(cameraId, true);
+                    Thread.sleep(duration);
+
+                    cameraManager.setTorchMode(cameraId, false);
+                    if (mIsFlashing) {
+                        Thread.sleep(duration);
+                    }
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "TorchToggler failed: %s", e.getMessage());
+            } finally {
+                if (cameraId != null) {
+                    try {
+                        cameraManager.setTorchMode(cameraId, false);
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
         }
     }
 
