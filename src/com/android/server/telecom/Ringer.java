@@ -26,9 +26,7 @@ import android.app.Notification;
 import android.app.NotificationManager;
 import android.app.Person;
 import android.content.Context;
-import android.content.pm.PackageManager;
 import android.content.res.Resources;
-import android.hardware.camera2.CameraManager;
 import android.media.AudioAttributes;
 import android.media.AudioManager;
 import android.media.Ringtone;
@@ -37,7 +35,6 @@ import android.media.RingtoneVibrationUtils;
 import android.media.VolumeShaper;
 import android.media.audio.Flags;
 import android.net.Uri;
-import android.os.AsyncTask;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -46,7 +43,6 @@ import android.os.UserManager;
 import android.os.VibrationAttributes;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
-import android.provider.Settings;
 import android.telecom.Log;
 import android.telecom.TelecomManager;
 import android.util.Pair;
@@ -142,20 +138,7 @@ public class Ringer {
     @VisibleForTesting
     public static final int[] PULSE_AMPLITUDE;
 
-    private static final int RAMPING_RINGER_VIBRATION_DURATION = 5000;
-    private static final int RAMPING_RINGER_DURATION = 10000;
     private static final int OUTGOING_CALL_VIBRATING_DURATION = 100;
-
-    // These keys and values are @hide in the framework and not exposed to the module API surface,
-    // so they are defined locally to avoid referencing the hidden Settings/UserHandle constants.
-    private static final String FLASHLIGHT_ON_CALL = "flashlight_on_call";
-    private static final String FLASHLIGHT_ON_CALL_IGNORE_DND = "flashlight_on_call_ignore_dnd";
-    private static final String FLASHLIGHT_ON_CALL_RATE = "flashlight_on_call_rate";
-    private static final String VIBRATE_ON_CALLWAITING = "vibrate_on_callwaiting";
-    private static final String RINGTONE_VIBRATION_PATTERN = "ringtone_vibration_pattern";
-    private static final String CUSTOM_RINGTONE_VIBRATION_PATTERN = "custom_ringtone_vibration_pattern";
-    private static final String ZEN_MODE = "zen_mode";
-    private static final int ZEN_MODE_OFF = 0;
 
     static {
         // construct complete pulse pattern
@@ -174,70 +157,16 @@ public class Ringer {
     }
 
     private static final long[] SIMPLE_VIBRATION_PATTERN = {
-        0, // No delay before starting
-        1000, // How long to vibrate
-        1000, // How long to wait before vibrating again
-        1000, // How long to vibrate
-        1000, // How long to wait before vibrating again
+            0, // No delay before starting
+            1000, // How long to vibrate
+            1000, // How long to wait before vibrating again
     };
 
-    private static final long[] DZZZ_DA_VIBRATION_PATTERN = {
-        0, // No delay before starting
-        500, // How long to vibrate
-        200, // Delay
-        70, // How long to vibrate
-        720, // How long to wait before vibrating again
+    private static final int[] SIMPLE_VIBRATION_AMPLITUDE = {
+            0, // No delay before starting
+            255, // Vibrate full amplitude
+            0, // No amplitude while waiting
     };
-
-    private static final long[] MM_MM_MM_VIBRATION_PATTERN = {
-        0, // No delay before starting
-        300, // How long to vibrate
-        400, // Delay
-        300, // How long to vibrate
-        400, // Delay
-        300, // How long to vibrate
-        1400, // How long to wait before vibrating again
-    };
-
-    private static final long[] DA_DA_DZZZ_VIBRATION_PATTERN = {
-        0, // No delay before starting
-        70, // How long to vibrate
-        80, // Delay
-        70, // How long to vibrate
-        180, // Delay
-        600,  // How long to vibrate
-        1050, // How long to wait before vibrating again
-    };
-
-    private static final long[] DA_DZZZ_DA_VIBRATION_PATTERN = {
-        0, // No delay before starting
-        80, // How long to vibrate
-        200, // Delay
-        600, // How long to vibrate
-        150, // Delay
-        60,  // How long to vibrate
-        1050, // How long to wait before vibrating again
-    };
-
-    private static final int[] SEVEN_ELEMENTS_VIBRATION_AMPLITUDE = {
-        0, // No delay before starting
-        255, // Vibrate full amplitude
-        0, // No amplitude while waiting
-        255,
-        0,
-        255,
-        0,
-    };
-
-    private static final int[] FIVE_ELEMENTS_VIBRATION_AMPLITUDE = {
-        0, // No delay before starting
-        255, // Vibrate full amplitude
-        0, // No amplitude while waiting
-        255,
-        0,
-    };
-
-    private boolean mUseSimplePattern;
 
     private static final long[] CALL_CONNECTED_VIBRATION_PATTERN = {
             0, // No delay before starting
@@ -264,8 +193,6 @@ public class Ringer {
 
     private static final VibrationAttributes VIBRATION_ATTRIBUTES =
             new VibrationAttributes.Builder().setUsage(VibrationAttributes.USAGE_RINGTONE).build();
-    private static final VibrationAttributes VIBRATION_INCALL_ATTRIBUTES =
-            new VibrationAttributes.Builder().setUsage(VibrationAttributes.USAGE_ACCESSIBILITY).build();
 
     private static VolumeShaper.Configuration mVolumeShaperConfig;
 
@@ -282,20 +209,20 @@ public class Ringer {
     private final InCallController mInCallController;
     private final VibrationEffectProxy mVibrationEffectProxy;
     private final boolean mIsHapticPlaybackSupportedByDevice;
-    private final FeatureFlags mFlags;
     private final boolean mRingtoneVibrationSupported;
     private final AnomalyReporterAdapter mAnomalyReporter;
     private RingerAttributes mRingerAttributes;
     private final CrsAudioController mCrsAudioController;
+    private final int mRampingRingerVibrationDuration;
+    private final int mRampingRingerDuration;
+    private final float mRampingRingerStartingVolume;
+    private final float mRampingRingerEndingVolume;
 
     /**
      * For unit testing purposes only; when set, {@link #startRinging(Call, boolean)} will complete
      * the future provided by the test using {@link #setBlockOnRingingFuture(CompletableFuture)}.
      */
     private CompletableFuture<Void> mBlockOnRingingFuture = null;
-
-    private Handler mTorchHandler;
-    private boolean mIsFlashing;
 
     private InCallTonePlayer mCallWaitingPlayer;
     private RingtoneFactory mRingtoneFactory;
@@ -378,20 +305,33 @@ public class Ringer {
         mNotificationManager = notificationManager;
         mAccessibilityManagerAdapter = accessibilityManagerAdapter;
         mAnomalyReporter = anomalyReporter;
-        mUseSimplePattern = TelecomResourceId.getBoolean(mContext, "use_simple_vibration_pattern");
 
         mDefaultVibrationEffect =
-                loadDefaultRingVibrationEffect(mContext, mVibrationEffectProxy, featureFlags);
+                loadDefaultRingVibrationEffect(mContext, mVibrationEffectProxy);
 
         mIsHapticPlaybackSupportedByDevice =
                 mSystemSettingsUtil.isHapticPlaybackSupported(mContext);
 
         mAudioManager = mContext.getSystemService(AudioManager.class);
-        mFlags = featureFlags;
         Resources res = mContext.getResources();
         int resourceId = Resources.getSystem().getIdentifier(
                 "config_ringtoneVibrationSettingsSupported", "bool", "android");
         mRingtoneVibrationSupported = res.getBoolean(resourceId);
+        if (com.android.internal.telecom.flags.Flags.customizableRampingRinger()) {
+            mRampingRingerVibrationDuration = TelecomResourceId.getInteger(mContext,
+                    "ramping_ringtone_vibration_duration");
+            mRampingRingerDuration = TelecomResourceId.getInteger(mContext,
+                    "ramping_ringtone_ringer_duration");
+            mRampingRingerStartingVolume = TelecomResourceId.getFloat(mContext,
+                    "ramping_ringtone_starting_volume");
+            mRampingRingerEndingVolume = TelecomResourceId.getFloat(mContext,
+                    "ramping_ringtone_ending_volume");
+        } else {
+            mRampingRingerVibrationDuration = 5000;
+            mRampingRingerDuration = 10000;
+            mRampingRingerStartingVolume = 0.0f;
+            mRampingRingerEndingVolume = 1.0f;
+        }
         mCallConnectedIndicatorSettings = callConnectedIndicator;
         mAsyncTaskExecutor = asyncTaskExecutor;
         mCrsAudioController = crsAudioController;
@@ -489,6 +429,14 @@ public class Ringer {
 
             stopCallWaiting();
 
+            final boolean shouldFlash = mRingerAttributes.shouldRingForContact();
+            if (mAccessibilityManagerAdapter != null && shouldFlash) {
+                Log.addEvent(foregroundCall, LogUtils.Events.FLASH_NOTIFICATION_START);
+                getExecutor().execute(() ->
+                        mAccessibilityManagerAdapter.startFlashNotificationSequence(mContext,
+                                1 /* FLASH_REASON_CALL = 1 */));
+            }
+
             Context userContext = null;
             try {
                 userContext = mContext.createContextAsUser(UserHandle.CURRENT, 0 /* flags */);
@@ -510,40 +458,6 @@ public class Ringer {
             boolean useCustomVibrationEffect = false;
 
             mVolumeShaperConfig = null;
-
-            final int torchMode = Settings.System.getInt(mContext.getContentResolver(),
-                    FLASHLIGHT_ON_CALL, 0);
-            boolean shouldFlash = false;
-            if (torchMode != 0) {
-                switch (torchMode) {
-                    case 1: // Flash when ringer is audible
-                        shouldFlash = mRingerAttributes.isRingerAudible();
-                        break;
-                    case 2: // Flash when ringer is not audible
-                        shouldFlash = !mRingerAttributes.isRingerAudible();
-                        break;
-                    case 3: // Flash when entirely silent (no vibration or sound)
-                        shouldFlash = !isVibratorEnabled && !mRingerAttributes.isRingerAudible();
-                        break;
-                    case 4: // Flash always
-                        shouldFlash = true;
-                        break;
-                }
-            }
-
-            boolean ignoreDND = Settings.System.getInt(mContext.getContentResolver(),
-                    FLASHLIGHT_ON_CALL_IGNORE_DND, 0) == 1;
-            if (!ignoreDND && shouldFlash) { // respect DND
-                int zenMode = Settings.Global.getInt(mContext.getContentResolver(),
-                        ZEN_MODE, ZEN_MODE_OFF);
-                shouldFlash = zenMode == ZEN_MODE_OFF;
-            }
-
-            if (shouldFlash) {
-                synchronized (mLock) {
-                    getTorchHandler().post(new TorchToggler());
-                }
-            }
 
             String vibratorAttrs = String.format("hasVibrator=%b, userRequestsVibrate=%b, "
                             + "ringerMode=%d, isVibratorEnabled=%b",
@@ -568,16 +482,18 @@ public class Ringer {
                 // request the custom ringtone from the call and expect it to be current.
                 if (shouldApplyRampingRinger) {
                     Log.i(this, "create ramping ringer.");
-                    float silencePoint = (float) (RAMPING_RINGER_VIBRATION_DURATION)
-                            / (float) (RAMPING_RINGER_VIBRATION_DURATION + RAMPING_RINGER_DURATION);
+                    float silencePoint = (float) (mRampingRingerVibrationDuration)
+                            / (float) (mRampingRingerVibrationDuration + mRampingRingerDuration);
                     mVolumeShaperConfig =
                             new VolumeShaper.Configuration.Builder()
-                                    .setDuration(RAMPING_RINGER_VIBRATION_DURATION
-                                            + RAMPING_RINGER_DURATION)
+                                    .setDuration(mRampingRingerVibrationDuration
+                                            + mRampingRingerDuration)
                                     .setCurve(
-                                            new float[]{0.f, silencePoint + EPSILON
-                                                    /*keep monotonicity*/, 1.f},
-                                            new float[]{0.f, 0.f, 1.f})
+                                            new float[]{0.f, silencePoint,
+                                                    Math.min(silencePoint + EPSILON, 1.f), 1.f},
+                                            new float[]{0.f, 0.f,
+                                                    mRampingRingerStartingVolume,
+                                                    mRampingRingerEndingVolume})
                                     .setInterpolatorType(
                                             VolumeShaper.Configuration.INTERPOLATOR_TYPE_LINEAR)
                                     .build();
@@ -665,7 +581,6 @@ public class Ringer {
                         // vibrator wasn't reserved. This still triggers the mBlockOnRingingFuture.
                         return;
                     }
-                    updateVibrationPattern();
                     final VibrationEffect vibrationEffect = mDefaultVibrationEffect;
 
                     boolean isUsingAudioCoupledHaptics =
@@ -804,11 +719,6 @@ public class Ringer {
 
         stopRinging();
 
-        if (Settings.System.getInt(mContext.getContentResolver(),
-                VIBRATE_ON_CALLWAITING, 0) == 1) {
-            vibrate(200, 300, 500);
-        }
-
         if (mCallWaitingPlayer == null) {
             Log.addEvent(call, LogUtils.Events.START_CALL_WAITING_TONE, reason);
             mCallWaitingCall = call;
@@ -834,8 +744,6 @@ public class Ringer {
                     mRingingCall = null;
                 }
                 mRingtonePlayer.stop();
-                mIsFlashing = false;
-                getTorchHandler().removeCallbacksAndMessages(null);
             }
             if (foregroundCall != null && mCrsAudioController != null) {
                 mCrsAudioController.resetCrsAudioVolume(foregroundCall, mRingerAttributes);
@@ -1070,15 +978,6 @@ public class Ringer {
         return um.isManagedProfile(user.getIdentifier()) && um.isQuietModeEnabled(user);
     }
 
-    private Handler getTorchHandler() {
-        if (mTorchHandler == null) {
-            HandlerThread handlerThread = new HandlerThread("TorchHandler");
-            handlerThread.start();
-            mTorchHandler = new Handler(handlerThread.getLooper());
-        }
-        return mTorchHandler;
-    }
-
     private Executor getLoggedExecutor(String functionName) {
         return new LoggedExecutor(getExecutor(), functionName, null);
     }
@@ -1114,119 +1013,21 @@ public class Ringer {
 
     private static VibrationEffect loadDefaultRingVibrationEffect(
             Context context,
-            VibrationEffectProxy vibrationEffectProxy,
-            FeatureFlags featureFlags) {
-        Resources resources = TelecomResourceId.getResources(context);
-
+            VibrationEffectProxy vibrationEffectProxy) {
         if (TelecomResourceId.getBoolean(context, "use_simple_vibration_pattern")) {
             Log.i(TAG, "Using simple default ring vibration.");
             return createSimpleRingVibration(vibrationEffectProxy);
         }
 
-        if (featureFlags.useDeviceProvidedSerializedRingerVibration()) {
-            Log.i(TAG, "Device provided serialized ringer vibration is no longer supported; "
-                    + "falling back to simple default ring vibration.");
-            return createSimpleRingVibration(vibrationEffectProxy);
-        }
-
-        Log.i(TAG, "Using pulse default ring vibration.");
-        return vibrationEffectProxy.createWaveform(
-                PULSE_PATTERN, PULSE_AMPLITUDE, REPEAT_VIBRATION_AT);
+        Log.i(TAG, "Device provided serialized ringer vibration is no longer supported; "
+                + "falling back to simple default ring vibration.");
+        return createSimpleRingVibration(vibrationEffectProxy);
     }
 
     private static VibrationEffect createSimpleRingVibration(
             VibrationEffectProxy vibrationEffectProxy) {
         return vibrationEffectProxy.createWaveform(SIMPLE_VIBRATION_PATTERN,
-                FIVE_ELEMENTS_VIBRATION_AMPLITUDE, REPEAT_SIMPLE_VIBRATION_AT);
-    }
-
-    private void updateVibrationPattern() {
-        final int pattern = Settings.System.getInt(mContext.getContentResolver(),
-                RINGTONE_VIBRATION_PATTERN, 0);
-        if (mUseSimplePattern) {
-            switch (pattern) {
-                case 1:
-                    mDefaultVibrationEffect = mVibrationEffectProxy.createWaveform(DZZZ_DA_VIBRATION_PATTERN,
-                        FIVE_ELEMENTS_VIBRATION_AMPLITUDE, REPEAT_SIMPLE_VIBRATION_AT);
-                    break;
-                case 2:
-                    mDefaultVibrationEffect = mVibrationEffectProxy.createWaveform(MM_MM_MM_VIBRATION_PATTERN,
-                        SEVEN_ELEMENTS_VIBRATION_AMPLITUDE, REPEAT_SIMPLE_VIBRATION_AT);
-                    break;
-                case 3:
-                    mDefaultVibrationEffect = mVibrationEffectProxy.createWaveform(DA_DA_DZZZ_VIBRATION_PATTERN,
-                        SEVEN_ELEMENTS_VIBRATION_AMPLITUDE, REPEAT_SIMPLE_VIBRATION_AT);
-                    break;
-                case 4:
-                    mDefaultVibrationEffect = mVibrationEffectProxy.createWaveform(DA_DZZZ_DA_VIBRATION_PATTERN,
-                        SEVEN_ELEMENTS_VIBRATION_AMPLITUDE, REPEAT_SIMPLE_VIBRATION_AT);
-                    break;
-                case 5:
-                    String customVibValue = Settings.System.getString(
-                            mContext.getContentResolver(),
-                            CUSTOM_RINGTONE_VIBRATION_PATTERN);
-                    String[] customVib = new String[3];
-                    if (customVibValue != null && !customVibValue.equals("")) {
-                        customVib = customVibValue.split(",", 3);
-                    }
-                    else { // If no value - use default
-                        customVib[0] = "0";
-                        customVib[1] = "800";
-                        customVib[2] = "800";
-                    }
-                    long[] vibPattern = {
-                        0, // No delay before starting
-                        Long.parseLong(customVib[0]), // How long to vibrate
-                        400, // Delay
-                        Long.parseLong(customVib[1]), // How long to vibrate
-                        400, // Delay
-                        Long.parseLong(customVib[2]), // How long to vibrate
-                        400, // How long to wait before vibrating again
-                    };
-                    mDefaultVibrationEffect = mVibrationEffectProxy.createWaveform(vibPattern,
-                            SEVEN_ELEMENTS_VIBRATION_AMPLITUDE, REPEAT_SIMPLE_VIBRATION_AT);
-                    break;
-                default:
-                    mDefaultVibrationEffect = mVibrationEffectProxy.createWaveform(SIMPLE_VIBRATION_PATTERN,
-                        FIVE_ELEMENTS_VIBRATION_AMPLITUDE, REPEAT_SIMPLE_VIBRATION_AT);
-                    break;
-            }
-        } else {
-            mDefaultVibrationEffect = mVibrationEffectProxy.createWaveform(PULSE_PATTERN,
-                    PULSE_AMPLITUDE, REPEAT_VIBRATION_AT);
-        }
-    }
-
-    private class TorchToggler implements Runnable {
-        private CameraManager cameraManager;
-        private int duration;
-        private boolean hasFlash = true;
-
-        public TorchToggler() {
-            cameraManager = (CameraManager) mContext.getSystemService(Context.CAMERA_SERVICE);
-            hasFlash = mContext.getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_FLASH);
-            duration = 500 / Settings.System.getInt(mContext.getContentResolver(),
-                    FLASHLIGHT_ON_CALL_RATE, 1);
-        }
-
-        @Override
-        public void run() {
-            if (hasFlash) {
-                mIsFlashing = true;
-                try {
-                    String cameraId = cameraManager.getCameraIdList()[0];
-                    while (mIsFlashing) {
-                        cameraManager.setTorchMode(cameraId, true);
-                        Thread.sleep(duration);
-
-                        cameraManager.setTorchMode(cameraId, false);
-                        Thread.sleep(duration);
-                    }
-                } catch (Exception e) {
-                    e.printStackTrace();
-                }
-            }
-        }
+                SIMPLE_VIBRATION_AMPLITUDE, REPEAT_SIMPLE_VIBRATION_AT);
     }
 
     public void startVibratingForOutgoingCallActive() {
@@ -1252,16 +1053,6 @@ public class Ringer {
                 mVibrator.cancel();
                 mIsVibrating = false;
             });
-        }
-    }
-
-    public void vibrate(int v1, int p1, int v2) {
-        if (mVibrator != null && mVibrator.hasVibrator()) {
-            long[] pattern = new long[] {
-                0, v1, p1, v2
-            };
-            mVibrator.vibrate(
-                VibrationEffect.createWaveform(pattern, -1), VIBRATION_INCALL_ATTRIBUTES);
         }
     }
 }

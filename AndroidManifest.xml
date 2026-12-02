@@ -73,7 +73,6 @@
     <uses-permission android:name="android.permission.CHANGE_DEVICE_IDLE_TEMP_WHITELIST" />
     <uses-permission android:name="android.permission.BIND_LOCAL_VOICEMAIL_SERVICE"/>
     <uses-permission android:name="android.permission.QUERY_AUDIO_VOLUME" />
-    <uses-permission android:name="android.permission.CAMERA" />
 
     <uses-permission android:name="com.android.telephonycore.permission.TELECOM_UI_ACCESS" />
 
@@ -87,8 +86,6 @@
     <permission android:name="android.permission.HANDLE_CALL_INTENT"
          android:label="Protects handling the call intent via the TelecomManager API."
          android:protectionLevel="signature"/>
-
-    <uses-feature android:name="android.hardware.camera" />
 
     <application android:label="@string/telecommAppLabel"
          android:icon="@mipmap/ic_launcher_phone"
@@ -219,6 +216,17 @@
                 <action android:name="android.telecom.TelecomService"/>
             </intent-filter>
         </service>
+
+        <!-- ContentProvider exposed by Telecom (system UID) to allow TelecomUi
+             (unprivileged) to query legacy pre-A17 user-configured Quick Responses
+             stored in system SharedPreferences. Protected by signature|privileged permission
+             TELECOM_UI_ACCESS to prevent unauthorized access. Required for FOTA upgrade
+             migration from Android 16 to 17+ (b/524080046). -->
+        <provider
+            android:name=".LegacyQuickResponseProvider"
+            android:authorities="com.android.server.telecom.legacy.responses"
+            android:exported="true"
+            android:permission="com.android.telephonycore.permission.TELECOM_UI_ACCESS" />
 
     </application>
 </manifest>
